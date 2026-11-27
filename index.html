@@ -45,6 +45,16 @@
   .op input { margin-top:6px; flex:none; accent-color:var(--azul); }
   .aceitar { font-weight:300; font-size:.92rem; line-height:1.6; margin-top:20px; }
   #erro { color:var(--erro); font-weight:500; margin:22px 0 0; }
+  .progresso { margin:0 0 8px; font-size:.82rem; font-weight:500; letter-spacing:.08em; text-transform:uppercase; color:var(--azul); }
+  .barra { height:4px; background:var(--linha); margin:0 0 24px; }
+  .barra i { display:block; height:100%; background:var(--amarelo); transition:width .2s; }
+  .cab-passo h2 { margin:0 0 6px; }
+  .cab-passo .desc { margin:6px 0 4px; }
+  .nav { display:flex; gap:12px; align-items:center; margin-top:28px; }
+  .nav .espaco { flex:1; }
+  [hidden] { display:none !important; }
+  button.sec { background:#fff; color:var(--azul); }
+  input[type=file] { width:100%; font:inherit; padding:10px; border:1px dashed #b6c0cc; background:#fff; color:var(--tinta); }
   .armadilha { position:absolute; left:-9999px; height:0; overflow:hidden; }
   .feito { text-align:center; padding:40px 24px; }
   .feito .tick { font-size:2.8rem; color:var(--ok); line-height:1; margin-bottom:10px; }
@@ -138,59 +148,133 @@ async function mostrarCurso(codigo) {
   if (c.preco) app.appendChild(el("p", { class: "meta dest" }, "Preço: " + c.preco));
   if (c.esgotado) { app.appendChild(el("p", {}, el("span", { class: "etiqueta" }, "Sem vagas"))); return; }
 
+  const MAX_FICHEIRO = 5 * 1024 * 1024;                       // igual ao limite do servidor
   const form = el("form", { novalidate: true });
+  const erro = el("div", { id: "erro", role: "alert" });
   const campos = [];
+  // as perguntas seguidas com a mesma secção formam um passo; sem secções há um único passo, como antes
+  const grupos = [];
   d.perguntas.forEach((q, i) => {
+    let g = grupos[grupos.length - 1];
+    if (!g || g.titulo !== (q.secao || "")) { g = { titulo: q.secao || "", texto: q.secaoTxt || "", div: el("div", { class: "passo" }), campos: [] }; grupos.push(g); }
+    const alvo = g.div;
     const id = "q" + i;
     const rotulo = (txt) => el("label", { class: "p", htmlFor: id }, txt, q.obrig && el("span", { class: "obr" }, " *"), q.ajuda && el("span", { class: "ajuda" }, q.ajuda));
     let leitura;
     if (q.tipo === "aceitar") {
       const cx = el("input", { type: "checkbox", id });
-      form.appendChild(el("label", { class: "op aceitar", htmlFor: id }, cx, el("span", {}, q.texto + (q.obrig ? " *" : ""), " ", el("em", {}, "(" + (q.opcoes[0] || "Tomei conhecimento") + ")"))));
+      alvo.appendChild(el("label", { class: "op aceitar", htmlFor: id }, cx, el("span", {}, q.texto + (q.obrig ? " *" : ""), " ", el("em", {}, "(" + (q.opcoes[0] || "Tomei conhecimento") + ")"))));
       leitura = () => cx.checked;
     } else if (q.tipo === "escolha") {
-      form.appendChild(el("div", { class: "p" }, rotulo(q.texto)));
-      const radios = q.opcoes.map((o) => { const r = el("input", { type: "radio", name: id, value: o }); form.appendChild(el("label", { class: "op" }, r, o)); return r; });
+      alvo.appendChild(el("div", { class: "p" }, rotulo(q.texto)));
+      const radios = q.opcoes.map((o) => { const r = el("input", { type: "radio", name: id, value: o }); alvo.appendChild(el("label", { class: "op" }, r, o)); return r; });
       leitura = () => { const m = radios.find((r) => r.checked); return m ? m.value : ""; };
     } else if (q.tipo === "lista") {
-      form.appendChild(el("div", { class: "p" }, rotulo(q.texto)));
-      const cxs = q.opcoes.map((o) => { const x = el("input", { type: "checkbox", value: o }); form.appendChild(el("label", { class: "op" }, x, o)); return x; });
+      alvo.appendChild(el("div", { class: "p" }, rotulo(q.texto)));
+      const cxs = q.opcoes.map((o) => { const x = el("input", { type: "checkbox", value: o }); alvo.appendChild(el("label", { class: "op" }, x, o)); return x; });
       leitura = () => cxs.filter((x) => x.checked).map((x) => x.value);
+    } else if (q.tipo === "ficheiro") {
+      alvo.appendChild(rotulo(q.texto));
+      const inp = el("input", { type: "file", id, accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" });
+      inp.addEventListener("change", () => {
+        erro.textContent = "";
+        const f = inp.files[0];
+        if (!f) return;
+        if (!/\.(pdf|jpe?g|png)$/i.test(f.name)) { erro.textContent = "Só se aceitam ficheiros PDF, JPG ou PNG."; inp.value = ""; }
+        else if (f.size > MAX_FICHEIRO) { erro.textContent = "O ficheiro «" + f.name + "» é demasiado grande (máximo 5 MB)."; inp.value = ""; }
+      });
+      alvo.appendChild(inp);
+      alvo.appendChild(el("span", { class: "ajuda" }, "PDF, JPG ou PNG, até 5 MB."));
+      leitura = () => inp.files[0] || null;
     } else {
-      form.appendChild(rotulo(q.texto));
+      alvo.appendChild(rotulo(q.texto));
       const tipoInput = q.tipo === "email" ? "email" : q.tipo === "telefone" ? "tel" : "text";
       const campo = q.tipo === "texto longo" ? el("textarea", { id }) : el("input", { type: tipoInput, id, autocomplete: q.tipo === "email" ? "email" : q.tipo === "telefone" ? "tel" : q.tipo === "nome" ? "name" : "off", inputMode: q.tipo === "nif" ? "numeric" : undefined });
-      form.appendChild(campo);
+      alvo.appendChild(campo);
       leitura = () => campo.value;
     }
-    campos.push({ q, leitura });
+    const campoObj = { q, leitura };
+    g.campos.push(campoObj);
+    campos.push(campoObj);
+  });
+
+  const varios = grupos.length > 1;
+  const barraInterna = el("i", {});
+  const progresso = el("p", { class: "progresso" });
+  if (varios) form.appendChild(el("div", {}, progresso, el("div", { class: "barra" }, barraInterna)));
+  grupos.forEach((g) => {
+    if (g.titulo || g.texto) g.div.insertBefore(el("div", { class: "cab-passo" }, g.titulo && el("h2", {}, g.titulo), g.texto && el("p", { class: "desc" }, g.texto)), g.div.firstChild);
+    form.appendChild(g.div);
   });
   form.appendChild(el("div", { class: "armadilha", "aria-hidden": "true" }, el("input", { type: "text", name: "website", id: "website", tabIndex: -1, autocomplete: "off" })));
-  const erro = el("div", { id: "erro", role: "alert" });
+  const envio = el("p", { class: "meta" });
   const botao = el("button", { type: "submit" }, "Enviar inscrição");
+  const anterior = el("button", { type: "button", class: "sec" }, "Anterior");
+  const seguinte = el("button", { type: "button" }, "Seguinte");
   form.appendChild(erro);
-  form.appendChild(el("p", {}, botao));
+  form.appendChild(envio);
+  form.appendChild(el("div", { class: "nav" }, anterior, el("span", { class: "espaco" }), seguinte, botao));
   app.appendChild(el("div", { class: "cartao" }, form));
+
+  let atual = 0;
+  const mostrarPasso = (n, rolar) => {
+    atual = n;
+    grupos.forEach((g, i) => { g.div.hidden = i !== n; });
+    anterior.hidden = !varios || n === 0;
+    seguinte.hidden = n >= grupos.length - 1;
+    botao.hidden = n < grupos.length - 1;
+    progresso.textContent = "Passo " + (n + 1) + " de " + grupos.length + (grupos[n].titulo ? " · " + grupos[n].titulo : "");
+    barraInterna.style.width = Math.round(((n + 1) / grupos.length) * 100) + "%";
+    erro.textContent = "";
+    if (rolar) form.scrollIntoView({ block: "start" });
+  };
+  const faltaNoPasso = (g) => {
+    for (const { q, leitura } of g.campos) {
+      const v = leitura();
+      const vazio = Array.isArray(v) ? !v.length : (v === false || v === null || String(v).trim() === "");
+      if (q.obrig && vazio) return "Falta preencher: " + (q.texto.length > 70 ? q.texto.slice(0, 67) + "…" : q.texto);
+    }
+    return "";
+  };
+  const lerBase64 = (f) => new Promise((ok, falha) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] || "");
+    r.onerror = () => falha(new Error("leitura"));
+    r.readAsDataURL(f);
+  });
+  anterior.addEventListener("click", () => mostrarPasso(atual - 1, true));
+  const avancar = () => {
+    const m = faltaNoPasso(grupos[atual]);
+    if (m) { erro.textContent = m; return; }
+    mostrarPasso(atual + 1, true);
+  };
+  seguinte.addEventListener("click", avancar);
+  mostrarPasso(0, false);
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (atual < grupos.length - 1) { avancar(); return; }       // Enter num passo intermédio avança em vez de enviar
     erro.textContent = "";
-    const respostas = {};
-    for (const { q, leitura } of campos) {
-      const v = leitura();
-      const vazio = Array.isArray(v) ? !v.length : (v === false || String(v).trim() === "");
-      if (q.obrig && vazio) { erro.textContent = "Falta preencher: " + (q.texto.length > 70 ? q.texto.slice(0, 67) + "…" : q.texto); return; }
-      respostas[q.texto] = v;
+    for (let i = 0; i < grupos.length; i++) {
+      const m = faltaNoPasso(grupos[i]);
+      if (m) { mostrarPasso(i, true); erro.textContent = m; return; }
     }
-    botao.disabled = true; botao.textContent = "A enviar…";
+    botao.disabled = true; anterior.disabled = true; botao.textContent = "A enviar…";
+    const repor = (msg) => { erro.textContent = msg; envio.textContent = ""; botao.disabled = false; anterior.disabled = false; botao.textContent = "Enviar inscrição"; };
+    const respostas = {};
     try {
+      const comFicheiros = campos.some(({ leitura }) => leitura() instanceof File);
+      if (comFicheiros) envio.textContent = "A enviar os documentos. Pode demorar um pouco; não feche esta página.";
+      for (const { q, leitura } of campos) {
+        const v = leitura();
+        respostas[q.texto] = v instanceof File ? { nome: v.name, dados: await lerBase64(v) } : (v === null ? "" : v);
+      }
       const r = await fetch(API_URL, { method: "POST", body: JSON.stringify({ curso: c.codigo, respostas, website: document.getElementById("website").value }) });
       const j = await r.json();
-      if (j.erro) { erro.textContent = j.erro; botao.disabled = false; botao.textContent = "Enviar inscrição"; return; }
+      if (j.erro) { repor(j.erro); return; }
       mostrarSucesso(c, j, respostas, d.perguntas);
     } catch (e) {
-      erro.textContent = "Não foi possível enviar. Verifique a ligação e tente outra vez.";
-      botao.disabled = false; botao.textContent = "Enviar inscrição";
+      repor("Não foi possível enviar. Verifique a ligação e tente outra vez.");
     }
   });
 }
