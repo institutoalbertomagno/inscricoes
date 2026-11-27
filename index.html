@@ -156,7 +156,7 @@ async function mostrarCurso(codigo) {
   const grupos = [];
   d.perguntas.forEach((q, i) => {
     let g = grupos[grupos.length - 1];
-    if (!g || g.titulo !== (q.secao || "")) { g = { titulo: q.secao || "", texto: q.secaoTxt || "", div: el("div", { class: "passo" }), campos: [] }; grupos.push(g); }
+    if (!g || g.titulo !== (q.secao || "")) { g = { titulo: q.secao || "", texto: q.secaoTxt || "", depois: q.secaoDepois || "", div: el("div", { class: "passo" }), campos: [] }; grupos.push(g); }
     const alvo = g.div;
     const id = "q" + i;
     const rotulo = (txt) => el("label", { class: "p", htmlFor: id }, txt, q.obrig && el("span", { class: "obr" }, " *"), q.ajuda && el("span", { class: "ajuda" }, q.ajuda));
@@ -193,15 +193,17 @@ async function mostrarCurso(codigo) {
       alvo.appendChild(campo);
       leitura = () => campo.value;
     }
-    const campoObj = { q, leitura };
+    const campoObj = { q, leitura, saltos: q.saltos || {} };
     g.campos.push(campoObj);
     campos.push(campoObj);
   });
 
   const varios = grupos.length > 1;
+  // com saltos entre secções o número de passos depende das respostas, por isso não se mostra o total nem a barra
+  const comSaltos = grupos.some((g) => g.depois || g.campos.some((x) => Object.keys(x.saltos).length));
   const barraInterna = el("i", {});
   const progresso = el("p", { class: "progresso" });
-  if (varios) form.appendChild(el("div", {}, progresso, el("div", { class: "barra" }, barraInterna)));
+  if (varios) form.appendChild(el("div", {}, progresso, comSaltos ? null : el("div", { class: "barra" }, barraInterna)));
   grupos.forEach((g) => {
     if (g.titulo || g.texto) g.div.insertBefore(el("div", { class: "cab-passo" }, g.titulo && el("h2", {}, g.titulo), g.texto && el("p", { class: "desc" }, g.texto)), g.div.firstChild);
     form.appendChild(g.div);
@@ -216,18 +218,48 @@ async function mostrarCurso(codigo) {
   form.appendChild(el("div", { class: "nav" }, anterior, el("span", { class: "espaco" }), seguinte, botao));
   app.appendChild(el("div", { class: "cartao" }, form));
 
+  // destino depois do passo i: a opção escolhida manda; senão «Depois da secção»; senão o passo seguinte. -1 = fim do formulário.
+  // Só se salta para a frente (igual ao servidor).
+  const norm = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  const irPara = (i, alvo) => {
+    if (alvo) {
+      const a = norm(alvo);
+      if (a === "fim" || a === "enviar") return -1;
+      const k = grupos.findIndex((g) => norm(g.titulo) === a);
+      if (k > i) return k;
+    }
+    return i + 1 < grupos.length ? i + 1 : -1;
+  };
+  const seguinteDe = (i) => {
+    let alvo = "";
+    for (const { q, leitura, saltos } of grupos[i].campos) {
+      if (q.tipo !== "escolha") continue;
+      const v = leitura();
+      if (v && saltos[v]) { alvo = saltos[v]; break; }
+    }
+    return irPara(i, alvo || grupos[i].depois);
+  };
   let atual = 0;
+  let historico = [];                                         // passos já percorridos, para o «Anterior»
+  const ultimo = () => seguinteDe(atual) < 0;
+  const atualizarBotoes = () => {
+    const fim = ultimo();
+    anterior.hidden = !varios || historico.length === 0;
+    seguinte.hidden = fim;
+    botao.hidden = !fim;
+  };
   const mostrarPasso = (n, rolar) => {
     atual = n;
     grupos.forEach((g, i) => { g.div.hidden = i !== n; });
-    anterior.hidden = !varios || n === 0;
-    seguinte.hidden = n >= grupos.length - 1;
-    botao.hidden = n < grupos.length - 1;
-    progresso.textContent = "Passo " + (n + 1) + " de " + grupos.length + (grupos[n].titulo ? " · " + grupos[n].titulo : "");
+    progresso.textContent = comSaltos
+      ? "Passo " + (historico.length + 1) + (grupos[n].titulo ? " · " + grupos[n].titulo : "")
+      : "Passo " + (n + 1) + " de " + grupos.length + (grupos[n].titulo ? " · " + grupos[n].titulo : "");
     barraInterna.style.width = Math.round(((n + 1) / grupos.length) * 100) + "%";
     erro.textContent = "";
+    atualizarBotoes();
     if (rolar) form.scrollIntoView({ block: "start" });
   };
+  form.addEventListener("change", atualizarBotoes);          // mudar uma resposta pode mudar o destino
   const faltaNoPasso = (g) => {
     for (const { q, leitura } of g.campos) {
       const v = leitura();
@@ -242,30 +274,37 @@ async function mostrarCurso(codigo) {
     r.onerror = () => falha(new Error("leitura"));
     r.readAsDataURL(f);
   });
-  anterior.addEventListener("click", () => mostrarPasso(atual - 1, true));
+  anterior.addEventListener("click", () => { const p = historico.pop(); if (p !== undefined) mostrarPasso(p, true); });
   const avancar = () => {
     const m = faltaNoPasso(grupos[atual]);
     if (m) { erro.textContent = m; return; }
-    mostrarPasso(atual + 1, true);
+    const prox = seguinteDe(atual);
+    if (prox < 0) return;
+    historico.push(atual);
+    mostrarPasso(prox, true);
   };
   seguinte.addEventListener("click", avancar);
   mostrarPasso(0, false);
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (atual < grupos.length - 1) { avancar(); return; }       // Enter num passo intermédio avança em vez de enviar
+    if (!ultimo()) { avancar(); return; }                       // Enter num passo intermédio avança em vez de enviar
     erro.textContent = "";
-    for (let i = 0; i < grupos.length; i++) {
+    // só contam os passos que esta pessoa percorreu
+    const percorridos = historico.concat([atual]);
+    for (const i of percorridos) {
       const m = faltaNoPasso(grupos[i]);
-      if (m) { mostrarPasso(i, true); erro.textContent = m; return; }
+      if (m) { historico = percorridos.slice(0, percorridos.indexOf(i)); mostrarPasso(i, true); erro.textContent = m; return; }
     }
+    const camposAtivos = percorridos.flatMap((i) => grupos[i].campos);
     botao.disabled = true; anterior.disabled = true; botao.textContent = "A enviar…";
     const repor = (msg) => { erro.textContent = msg; envio.textContent = ""; botao.disabled = false; anterior.disabled = false; botao.textContent = "Enviar inscrição"; };
     const respostas = {};
     try {
-      const comFicheiros = campos.some(({ leitura }) => leitura() instanceof File);
+      const comFicheiros = camposAtivos.some(({ leitura }) => leitura() instanceof File);
       if (comFicheiros) envio.textContent = "A enviar os documentos. Pode demorar um pouco; não feche esta página.";
-      for (const { q, leitura } of campos) {
+      for (const { q } of campos) respostas[q.texto] = "";
+      for (const { q, leitura } of camposAtivos) {
         const v = leitura();
         respostas[q.texto] = v instanceof File ? { nome: v.name, dados: await lerBase64(v) } : (v === null ? "" : v);
       }
